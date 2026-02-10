@@ -86,6 +86,25 @@ def list_dir_tool(params: dict[str, Any]) -> ToolResult:
         return ToolResult(success=False, error=str(e), cost=0.1)
 
 
+def write_file_tool(params: dict[str, Any]) -> ToolResult:
+    """Write content to a file. Requires CONTROLLED_WRITE or higher autonomy."""
+    path_str = params.get("path", "")
+    content = params.get("content", "")
+    if not path_str:
+        return ToolResult(success=False, error="No path provided", cost=0.1)
+    path = Path(path_str)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content)
+        return ToolResult(
+            success=True,
+            output={"path": str(path), "bytes_written": len(content)},
+            cost=0.5,
+        )
+    except Exception as e:
+        return ToolResult(success=False, error=str(e), cost=0.1)
+
+
 # ---------------------------------------------------------------------------
 # Tool Registry
 # ---------------------------------------------------------------------------
@@ -94,6 +113,7 @@ BUILTIN_TOOLS: dict[str, Callable[[dict[str, Any]], ToolResult]] = {
     "noop": noop_tool,
     "read_file": read_file_tool,
     "list_dir": list_dir_tool,
+    "write_file": write_file_tool,
 }
 
 

@@ -369,6 +369,15 @@ class SelfModel:
             "self_eval": self.self_eval,
         }
 
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> SelfModel:
+        return cls(
+            capabilities=d.get("capabilities", []),
+            vulnerabilities=d.get("vulnerabilities", []),
+            drives=d.get("drives", []),
+            self_eval=d.get("self_eval", {}),
+        )
+
 
 @dataclass
 class WorldModel:
@@ -377,6 +386,36 @@ class WorldModel:
     causal_graph: dict[str, list[str]] = field(default_factory=dict)
     affordances: list[str] = field(default_factory=list)
 
+    def update_beliefs(self, observation: dict[str, Any]) -> None:
+        """Update beliefs from an observation.
+
+        Merges observation data into belief_state and adjusts uncertainty.
+        Called on every tick per the spec.
+        """
+        obs_type = observation.get("type", "unknown")
+        payload = observation.get("payload", observation)
+
+        # Track last observation per type
+        self.belief_state[f"last_{obs_type}"] = payload
+        self.belief_state["last_observation"] = observation
+
+        # Track observation count
+        count_key = f"observation_count_{obs_type}"
+        self.belief_state[count_key] = self.belief_state.get(count_key, 0) + 1
+        self.belief_state["total_observations"] = (
+            self.belief_state.get("total_observations", 0) + 1
+        )
+
+        # Update uncertainty: more observations of a type -> lower uncertainty
+        count = self.belief_state[count_key]
+        self.uncertainty[obs_type] = max(0.1, 1.0 / (1 + count * 0.1))
+
+        # Extract any explicit beliefs from observation payload
+        if isinstance(payload, dict):
+            for key, value in payload.items():
+                if key not in ("text", "message"):
+                    self.belief_state[key] = value
+
     def to_dict(self) -> dict[str, Any]:
         return {
             "belief_state": self.belief_state,
@@ -384,6 +423,15 @@ class WorldModel:
             "causal_graph": self.causal_graph,
             "affordances": self.affordances,
         }
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> WorldModel:
+        return cls(
+            belief_state=d.get("belief_state", {}),
+            uncertainty=d.get("uncertainty", {}),
+            causal_graph={k: list(v) for k, v in d.get("causal_graph", {}).items()},
+            affordances=d.get("affordances", []),
+        )
 
 
 @dataclass
