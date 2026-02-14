@@ -575,7 +575,7 @@ class Agent:
         self.memory.cache.clear()
         self._tick_count = 0
         self._safe_mode = False
-        self.reflection_engine._ticks_since_reflection = 0
+        self.reflection_engine.reset_tick_counter()
 
     # ------------------------------------------------------------------
     # Persistence (delegated to mad.persistence module)
