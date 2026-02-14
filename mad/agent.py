@@ -18,7 +18,6 @@ Ties together all subsystems into a coherent agent that:
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 import time
 from dataclasses import dataclass, field
@@ -30,7 +29,7 @@ from mad.event_bus import EventBus
 from mad.executor import Executor
 from mad.governance import GovernanceConfig, GovernanceLayer
 from mad.ledger import Ledger
-from mad.memory import MemorySystem, SemanticFact
+from mad.memory import MemorySystem
 from mad.models import (
     AutonomyLevel,
     Event,
@@ -49,6 +48,7 @@ from mad.models import (
     _new_id,
     _now,
 )
+from mad.persistence import load_state, save_state
 from mad.planner import Planner
 from mad.reflection import ReflectionEngine
 
@@ -578,132 +578,28 @@ class Agent:
         self.reflection_engine._ticks_since_reflection = 0
 
     # ------------------------------------------------------------------
-    # Persistence
+    # Persistence (delegated to mad.persistence module)
     # ------------------------------------------------------------------
 
     def _persist_state(self) -> None:
-        """Persist identity, stakes, world model, and semantic store to disk."""
+        """Persist all agent state to disk."""
         if not self.config.data_dir:
             return
-        data_dir = self.config.data_dir
-        data_dir.mkdir(parents=True, exist_ok=True)
-
-        # Identity
-        with open(data_dir / "identity.json", "w") as f:
-            json.dump(self.identity.to_dict(), f, indent=2, default=str)
-
-        # Stakes
-        with open(data_dir / "stakes.json", "w") as f:
-            json.dump(self.stakes.to_dict(), f, indent=2, default=str)
-
-        # World model
-        with open(data_dir / "world.json", "w") as f:
-            json.dump(self.world.to_dict(), f, indent=2, default=str)
-
-        # Self model
-        with open(data_dir / "self_model.json", "w") as f:
-            json.dump(self.self_model.to_dict(), f, indent=2, default=str)
-
-        # Semantic store
-        facts = self.memory.semantic.all_facts()
-        facts_data = [
-            {
-                "fact_id": f.fact_id,
-                "content": f.content,
-                "source_refs": f.source_refs,
-                "tags": f.tags,
-                "confidence": f.confidence,
-                "created_at": f.created_at,
-            }
-            for f in facts
-        ]
-        with open(data_dir / "semantic_store.json", "w") as f:
-            json.dump(facts_data, f, indent=2, default=str)
+        save_state(
+            self.config.data_dir,
+            self.identity, self.stakes, self.world,
+            self.self_model, self.memory,
+        )
 
     def _load_persisted_state(self) -> None:
-        """Load persisted state from disk if files exist.
-
-        Called during boot. The ledger is already loaded by its own
-        constructor; this handles identity, stakes, world, semantic store,
-        and rebuilds memory from ledger.
-        """
+        """Load all agent state from disk if files exist."""
         if not self.config.data_dir:
             return
-        data_dir = self.config.data_dir
-
-        self._load_identity(data_dir)
-        self._load_stakes(data_dir)
-        self._load_world(data_dir)
-        self._load_self_model(data_dir)
-
-        if self.ledger.length > 0:
-            self.memory.rebuild_from_ledger()
-
-        # Semantic store — loaded AFTER rebuild so persisted facts survive
-        self._load_semantic_store(data_dir)
-
-    def _load_identity(self, data_dir: Path) -> None:
-        path = data_dir / "identity.json"
-        if not path.exists():
-            return
-        with open(path) as f:
-            d = json.load(f)
-        self.identity.id = d.get("id", self.identity.id)
-        self.identity.commitments = d.get("commitments", self.identity.commitments)
-        self.identity.preferences = d.get("preferences", self.identity.preferences)
-        self.identity.boundaries = d.get("boundaries", self.identity.boundaries)
-        self.identity.narrative_thread = d.get("narrative_thread", self.identity.narrative_thread)
-
-    def _load_stakes(self, data_dir: Path) -> None:
-        path = data_dir / "stakes.json"
-        if not path.exists():
-            return
-        with open(path) as f:
-            d = json.load(f)
-        loaded = Stakes.from_dict(d)
-        self.stakes.continuity_cost = loaded.continuity_cost
-        self.stakes.reputation_value = loaded.reputation_value
-        self.stakes.resource_budget = loaded.resource_budget
-        self.stakes.autonomy_level = loaded.autonomy_level
-        self.stakes.daily_tool_calls = loaded.daily_tool_calls
-        self.stakes.daily_tool_limit = loaded.daily_tool_limit
-
-    def _load_world(self, data_dir: Path) -> None:
-        path = data_dir / "world.json"
-        if not path.exists():
-            return
-        with open(path) as f:
-            d = json.load(f)
-        self.world.belief_state = d.get("belief_state", self.world.belief_state)
-        self.world.uncertainty = d.get("uncertainty", self.world.uncertainty)
-        self.world.causal_graph = d.get("causal_graph", self.world.causal_graph)
-
-    def _load_self_model(self, data_dir: Path) -> None:
-        path = data_dir / "self_model.json"
-        if not path.exists():
-            return
-        with open(path) as f:
-            d = json.load(f)
-        self.self_model.capabilities = d.get("capabilities", self.self_model.capabilities)
-        self.self_model.vulnerabilities = d.get("vulnerabilities", self.self_model.vulnerabilities)
-        self.self_model.drives = d.get("drives", self.self_model.drives)
-        self.self_model.self_eval = d.get("self_eval", self.self_model.self_eval)
-
-    def _load_semantic_store(self, data_dir: Path) -> None:
-        path = data_dir / "semantic_store.json"
-        if not path.exists():
-            return
-        with open(path) as f:
-            facts_data = json.load(f)
-        for fd in facts_data:
-            self.memory.semantic.add(SemanticFact(
-                fact_id=fd["fact_id"],
-                content=fd["content"],
-                source_refs=fd.get("source_refs", []),
-                tags=fd.get("tags", []),
-                confidence=fd.get("confidence", 1.0),
-                created_at=fd.get("created_at", ""),
-            ))
+        load_state(
+            self.config.data_dir,
+            self.identity, self.stakes, self.world,
+            self.self_model, self.memory, self.ledger.length,
+        )
 
     # ------------------------------------------------------------------
     # Internal methods
