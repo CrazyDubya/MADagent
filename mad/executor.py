@@ -132,8 +132,13 @@ class Executor:
     def evidence_log(self) -> list[EvidenceBundle]:
         return list(self._evidence)
 
-    def execute_plan(self, plan: Plan, abort_on_error: bool = True) -> Result:
-        """Execute all steps in a plan, collecting evidence bundles."""
+    def execute_plan(
+        self, plan: Plan, abort_on_error: bool = True,
+    ) -> tuple[Result, list[EvidenceBundle]]:
+        """Execute all steps in a plan, collecting evidence bundles.
+
+        Returns (Result, list of EvidenceBundle produced during this execution).
+        """
         assert plan is not None, "plan must not be None"
         assert plan.steps, "plan must have at least one step"
         artifacts: list[dict[str, Any]] = []
@@ -141,10 +146,12 @@ class Executor:
         evidence_refs: list[str] = []
         total_cost = 0.0
         side_effects: list[str] = []
+        execution_bundles: list[EvidenceBundle] = []
 
         for step in plan.steps:
             bundle = self._execute_step(step)
             self._evidence.append(bundle)
+            execution_bundles.append(bundle)
             evidence_refs.append(bundle.bundle_id)
             total_cost += bundle.cost
 
@@ -158,7 +165,7 @@ class Executor:
                         errors=errors,
                         evidence_refs=evidence_refs,
                         side_effects=side_effects,
-                    )
+                    ), execution_bundles
             else:
                 artifacts.append(bundle.outputs)
                 if step.tool not in ("noop",):
@@ -175,7 +182,7 @@ class Executor:
             errors=errors,
             evidence_refs=evidence_refs,
             side_effects=side_effects,
-        )
+        ), execution_bundles
 
     def _execute_step(self, step: PlanStep) -> EvidenceBundle:
         """Execute a single step and produce an evidence bundle."""

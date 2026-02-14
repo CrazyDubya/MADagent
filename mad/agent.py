@@ -299,7 +299,12 @@ class Agent:
 
         # 1. Ingest event → ledger write + update world model via EventBus
         event = self.input_adapter.user_text(text, trace_id=trace_id)
-        self.event_bus.publish(event, priority=0.1)
+        if not self.event_bus.publish(event, priority=0.1):
+            logger.warning("EventBus backpressure: input event dropped for trace %s", trace_id)
+            return self.output_adapter.format_error(
+                "System overloaded. Please retry.",
+                code="BACKPRESSURE",
+            )
         self.event_bus.process_all()
 
         # 2. Governance: check input for injection
@@ -373,11 +378,11 @@ class Agent:
         self.ledger.append_plan(chosen)
 
         # 9. Execute
-        result = self.executor.execute_plan(chosen)
+        result, bundles = self.executor.execute_plan(chosen)
 
         # 10. Write outcomes to ledger
         self.ledger.append_result(result)
-        for bundle in self.executor.evidence_log[-len(chosen.steps):]:
+        for bundle in bundles:
             self.ledger.append_evidence(bundle)
 
         # 11. Integrity check
@@ -473,10 +478,16 @@ class Agent:
         self._running = False
 
     def inject_observation(self, data: dict[str, Any],
-                           source: str = "environment") -> None:
-        """Inject an external observation into the event bus."""
+                           source: str = "environment") -> bool:
+        """Inject an external observation into the event bus.
+
+        Returns False if the bus applied backpressure and dropped the event.
+        """
         event = self.input_adapter.observation(data, source=source)
-        self.event_bus.publish(event, priority=0.3)
+        published = self.event_bus.publish(event, priority=0.3)
+        if not published:
+            logger.warning("EventBus backpressure: observation dropped from %s", source)
+        return published
 
     # ------------------------------------------------------------------
     # Escalation resolution
@@ -522,9 +533,9 @@ class Agent:
             )
 
         self.ledger.append_plan(item.plan)
-        result = self.executor.execute_plan(item.plan)
+        result, bundles = self.executor.execute_plan(item.plan)
         self.ledger.append_result(result)
-        for bundle in self.executor.evidence_log[-len(item.plan.steps):]:
+        for bundle in bundles:
             self.ledger.append_evidence(bundle)
 
         self._persist_state()

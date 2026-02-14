@@ -598,7 +598,7 @@ class TestWriteFileTool:
                 )],
                 required_tools=["write_file"],
             )
-            result = executor.execute_plan(plan)
+            result, _ = executor.execute_plan(plan)
             assert result.status.value == "success"
             assert Path(path).read_text() == "executor test"
 
