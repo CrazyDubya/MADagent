@@ -86,15 +86,22 @@ class Planner:
         appropriate tools, then governance checks whether those tools
         are allowed.
         """
-        candidates: list[Plan] = []
-        available = self._available_tools()
         tool, params = self._pick_tool_for_goal(intent.goal)
-
-        # Risk is higher when using real tools vs noop
         tool_risk = 0.1 if tool == "noop" else 0.2
 
-        # 1. Direct action plan — uses the best matching tool
-        direct = Plan(
+        candidates = [
+            self._build_direct_plan(intent, tool, params, tool_risk),
+            self._build_investigate_plan(intent, tool, params, tool_risk),
+            self._build_cautious_plan(intent),
+        ]
+        return candidates[:max_candidates]
+
+    def _build_direct_plan(
+        self, intent: Intent, tool: str,
+        params: dict[str, Any], tool_risk: float,
+    ) -> Plan:
+        """Direct action plan — uses the best matching tool."""
+        return Plan(
             intent_id=intent.intent_id,
             steps=[PlanStep(
                 action=intent.goal,
@@ -107,9 +114,13 @@ class Planner:
             rollback_options=["Revert to previous state"],
             required_tools=[tool],
         )
-        candidates.append(direct)
 
-        # 2. Investigate-first plan — uses read tools if available
+    def _build_investigate_plan(
+        self, intent: Intent, tool: str,
+        params: dict[str, Any], tool_risk: float,
+    ) -> Plan:
+        """Investigate-first plan — uses read tools if available."""
+        available = self._available_tools()
         investigate_tool = "noop"
         investigate_params: dict[str, Any] = {"query": intent.goal}
         if "list_dir" in available:
@@ -119,7 +130,7 @@ class Planner:
             investigate_tool = "read_file"
             investigate_params = {"path": "."}
 
-        investigate = Plan(
+        return Plan(
             intent_id=intent.intent_id,
             steps=[
                 PlanStep(
@@ -140,10 +151,10 @@ class Planner:
             rollback_options=["Revert to previous state"],
             required_tools=list({investigate_tool, tool}),
         )
-        candidates.append(investigate)
 
-        # 3. Cautious/minimal plan — always noop (safe fallback)
-        cautious = Plan(
+    def _build_cautious_plan(self, intent: Intent) -> Plan:
+        """Cautious/minimal plan — always noop (safe fallback)."""
+        return Plan(
             intent_id=intent.intent_id,
             steps=[PlanStep(
                 action="acknowledge",
@@ -156,9 +167,6 @@ class Planner:
             rollback_options=[],
             required_tools=["noop"],
         )
-        candidates.append(cautious)
-
-        return candidates[:max_candidates]
 
     def score_plan(self, plan: Plan) -> ScoreBreakdown:
         """Score a plan against values, preferences, stakes, and risk."""
