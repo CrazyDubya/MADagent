@@ -120,6 +120,8 @@ BUILTIN_TOOLS: dict[str, Callable[[dict[str, Any]], ToolResult]] = {
 class Executor:
     """Sandboxed tool executor that produces evidence bundles for every call."""
 
+    _MAX_EVIDENCE = 10000
+
     def __init__(self, stakes: Stakes) -> None:
         self.stakes = stakes
         self._tools: dict[str, Callable[[dict[str, Any]], ToolResult]] = dict(BUILTIN_TOOLS)
@@ -131,6 +133,12 @@ class Executor:
     @property
     def evidence_log(self) -> list[EvidenceBundle]:
         return list(self._evidence)
+
+    def drain_evidence(self) -> list[EvidenceBundle]:
+        """Return and clear all accumulated evidence bundles."""
+        drained = self._evidence
+        self._evidence = []
+        return drained
 
     def execute_plan(
         self, plan: Plan, abort_on_error: bool = True,
@@ -173,6 +181,10 @@ class Executor:
 
         # Deduct from budget
         self.stakes.deduct(total_cost)
+
+        # Trim evidence log to prevent unbounded growth
+        if len(self._evidence) > self._MAX_EVIDENCE:
+            self._evidence = self._evidence[-self._MAX_EVIDENCE:]
 
         status = ResultStatus.SUCCESS if not errors else ResultStatus.PARTIAL
         return Result(
