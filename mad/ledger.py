@@ -6,6 +6,7 @@ Each entry is content-hashed and chain-hashed for tamper evidence.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import threading
 from pathlib import Path
@@ -52,6 +53,8 @@ class Ledger:
 
     def append(self, entry_type: str, data: dict[str, Any]) -> LedgerEntry:
         """Append a new entry. Returns the committed LedgerEntry."""
+        assert entry_type, "entry_type must be non-empty"
+        assert isinstance(data, dict), f"data must be a dict, got {type(data).__name__}"
         with self._lock:
             seq = len(self._entries)
             prev_hash = (
@@ -66,6 +69,7 @@ class Ledger:
             entry.compute_content_hash()
             entry.compute_chain_hash(prev_hash)
             self._entries.append(entry)
+            assert self._entries[-1].sequence == seq, "sequence integrity violated"
             if self._path:
                 self._persist_entry(entry)
             return entry
@@ -139,7 +143,6 @@ class Ledger:
                 raise TamperError(
                     f"Content hash mismatch at seq {entry.sequence}"
                 )
-            import hashlib
             expected_chain = hashlib.sha256(
                 (entry.content_hash + prev_hash).encode()
             ).hexdigest()

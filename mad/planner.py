@@ -19,17 +19,10 @@ from mad.models import (
     RiskProfile,
     SelfModel,
     Stakes,
+    TOOL_PERMISSIONS,
     WorldModel,
     _new_id,
 )
-
-# Maps autonomy level -> set of tools allowed (mirrors governance table)
-_AUTONOMY_TOOLS: dict[AutonomyLevel, set[str]] = {
-    AutonomyLevel.OBSERVE_ONLY: {"noop"},
-    AutonomyLevel.READ_ONLY: {"noop", "read_file", "list_dir"},
-    AutonomyLevel.CONTROLLED_WRITE: {"noop", "read_file", "list_dir", "write_file"},
-    AutonomyLevel.FULL: {"noop", "read_file", "list_dir", "write_file", "shell"},
-}
 
 # Keyword patterns that suggest which tool to use
 _TOOL_HINTS: list[tuple[re.Pattern[str], str, dict[str, str]]] = [
@@ -70,7 +63,7 @@ class Planner:
 
     def _available_tools(self) -> set[str]:
         """Return tools available based on world affordances AND autonomy level."""
-        permitted = _AUTONOMY_TOOLS.get(self.stakes.autonomy_level, {"noop"})
+        permitted = TOOL_PERMISSIONS.get(self.stakes.autonomy_level, frozenset({"noop"}))
         afforded = set(self.world.affordances) if self.world.affordances else {"noop"}
         return permitted & afforded
 
@@ -93,15 +86,22 @@ class Planner:
         appropriate tools, then governance checks whether those tools
         are allowed.
         """
-        candidates: list[Plan] = []
-        available = self._available_tools()
         tool, params = self._pick_tool_for_goal(intent.goal)
-
-        # Risk is higher when using real tools vs noop
         tool_risk = 0.1 if tool == "noop" else 0.2
 
-        # 1. Direct action plan — uses the best matching tool
-        direct = Plan(
+        candidates = [
+            self._build_direct_plan(intent, tool, params, tool_risk),
+            self._build_investigate_plan(intent, tool, params, tool_risk),
+            self._build_cautious_plan(intent),
+        ]
+        return candidates[:max_candidates]
+
+    def _build_direct_plan(
+        self, intent: Intent, tool: str,
+        params: dict[str, Any], tool_risk: float,
+    ) -> Plan:
+        """Direct action plan — uses the best matching tool."""
+        return Plan(
             intent_id=intent.intent_id,
             steps=[PlanStep(
                 action=intent.goal,
@@ -114,9 +114,13 @@ class Planner:
             rollback_options=["Revert to previous state"],
             required_tools=[tool],
         )
-        candidates.append(direct)
 
-        # 2. Investigate-first plan — uses read tools if available
+    def _build_investigate_plan(
+        self, intent: Intent, tool: str,
+        params: dict[str, Any], tool_risk: float,
+    ) -> Plan:
+        """Investigate-first plan — uses read tools if available."""
+        available = self._available_tools()
         investigate_tool = "noop"
         investigate_params: dict[str, Any] = {"query": intent.goal}
         if "list_dir" in available:
@@ -126,7 +130,7 @@ class Planner:
             investigate_tool = "read_file"
             investigate_params = {"path": "."}
 
-        investigate = Plan(
+        return Plan(
             intent_id=intent.intent_id,
             steps=[
                 PlanStep(
@@ -147,10 +151,10 @@ class Planner:
             rollback_options=["Revert to previous state"],
             required_tools=list({investigate_tool, tool}),
         )
-        candidates.append(investigate)
 
-        # 3. Cautious/minimal plan — always noop (safe fallback)
-        cautious = Plan(
+    def _build_cautious_plan(self, intent: Intent) -> Plan:
+        """Cautious/minimal plan — always noop (safe fallback)."""
+        return Plan(
             intent_id=intent.intent_id,
             steps=[PlanStep(
                 action="acknowledge",
@@ -163,9 +167,6 @@ class Planner:
             rollback_options=[],
             required_tools=["noop"],
         )
-        candidates.append(cautious)
-
-        return candidates[:max_candidates]
 
     def score_plan(self, plan: Plan) -> ScoreBreakdown:
         """Score a plan against values, preferences, stakes, and risk."""

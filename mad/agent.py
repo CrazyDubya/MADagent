@@ -18,7 +18,6 @@ Ties together all subsystems into a coherent agent that:
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 import time
 from dataclasses import dataclass, field
@@ -30,7 +29,7 @@ from mad.event_bus import EventBus
 from mad.executor import Executor
 from mad.governance import GovernanceConfig, GovernanceLayer
 from mad.ledger import Ledger
-from mad.memory import MemorySystem, SemanticFact
+from mad.memory import MemorySystem
 from mad.models import (
     AutonomyLevel,
     Event,
@@ -49,6 +48,7 @@ from mad.models import (
     _new_id,
     _now,
 )
+from mad.persistence import load_state, save_state
 from mad.planner import Planner
 from mad.reflection import ReflectionEngine
 
@@ -170,31 +170,40 @@ class Agent:
         config: AgentConfig | None = None,
     ) -> None:
         self.config = config or AgentConfig()
-
-        # Core identity
         self.identity = identity or IdentityCore(
             commitments=["Be helpful", "Be honest", "Respect boundaries"],
             preferences={},
             boundaries=["never delete user data", "never exfiltrate data"],
             narrative_thread="Agent initialized.",
         )
-
-        # Stakes
         self.stakes = stakes or Stakes(
             autonomy_level=AutonomyLevel.READ_ONLY,
             resource_budget=1000.0,
         )
 
-        # Ledger (truth store)
+        self._tick_count = 0
+        self._safe_mode = False
+        self._running = False
+        self._last_chosen: Plan | None = None
+
+        self._init_stores()
+        self._init_subsystems()
+        self._wire_event_bus()
+
+        if self.config.data_dir:
+            self._load_persisted_state()
+        self._record_boot()
+
+    def _init_stores(self) -> None:
+        """Initialize ledger and memory — the truth store and derived stores."""
         ledger_path = None
         if self.config.data_dir:
             ledger_path = self.config.data_dir / "ledger.jsonl"
         self.ledger = Ledger(path=ledger_path)
-
-        # Memory
         self.memory = MemorySystem(self.ledger)
 
-        # Models
+    def _init_subsystems(self) -> None:
+        """Initialize models and all processing subsystems."""
         self.self_model = SelfModel(
             capabilities=["text_response", "noop"],
             vulnerabilities=["prompt_injection", "context_overflow"],
@@ -203,8 +212,6 @@ class Agent:
         self.world = WorldModel(
             affordances=["noop", "read_file", "list_dir", "write_file"],
         )
-
-        # Subsystems
         self.governance = GovernanceLayer(
             identity=self.identity,
             stakes=self.stakes,
@@ -231,19 +238,8 @@ class Agent:
         self.output_adapter = OutputAdapter()
         self.escalation_queue = EscalationQueue()
 
-        # State
-        self._tick_count = 0
-        self._safe_mode = False
-        self._running = False
-
-        # Wire EventBus subscriptions
-        self._wire_event_bus()
-
-        # Load persisted state if data_dir exists
-        if self.config.data_dir:
-            self._load_persisted_state()
-
-        # Record boot
+    def _record_boot(self) -> None:
+        """Record the boot event in the ledger."""
         boot_event = Event(
             type=EventType.SYSTEM,
             payload={"message": "Agent booted", "identity_id": self.identity.id},
@@ -297,12 +293,39 @@ class Agent:
                 code="SAFE_MODE",
             )
 
-        # 1. Ingest event → ledger write + update world model via EventBus
+        # Stage 1: Ingest input, check for injection
+        early_exit = self._ingest_and_check_input(text, trace_id)
+        if early_exit is not None:
+            return early_exit
+
+        # Stage 2: Plan and run governance
+        context = self.memory.get_context_window(query=text)
+        intent = self._generate_intent(text, context, trace_id)
+        governance_result = self._plan_and_govern(intent, trace_id)
+        if governance_result is not None:
+            return governance_result[0]
+        # If governance_result is None, _plan_and_govern stored chosen plan
+        # on self._last_chosen. This avoids returning a complex tuple.
+
+        # Stage 3: Execute, record, reflect
+        return self._execute_and_record(self._last_chosen, trace_id)
+
+    def _ingest_and_check_input(
+        self, text: str, trace_id: str,
+    ) -> dict[str, Any] | None:
+        """Ingest input via EventBus and check for injection.
+
+        Returns an error response dict on failure, or None to continue.
+        """
         event = self.input_adapter.user_text(text, trace_id=trace_id)
-        self.event_bus.publish(event, priority=0.1)
+        if not self.event_bus.publish(event, priority=0.1):
+            logger.warning("EventBus backpressure: input event dropped for trace %s", trace_id)
+            return self.output_adapter.format_error(
+                "System overloaded. Please retry.",
+                code="BACKPRESSURE",
+            )
         self.event_bus.process_all()
 
-        # 2. Governance: check input for injection
         if self.governance.check_text_for_injection(text):
             denial_event = Event(
                 type=EventType.GOVERNANCE_DECISION,
@@ -314,22 +337,45 @@ class Agent:
                 "Input rejected: potential prompt injection detected.",
                 code="INJECTION_DETECTED",
             )
+        return None
 
-        # 3. Retrieve memory context
-        context = self.memory.get_context_window(query=text)
+    def _plan_and_govern(
+        self, intent: Intent, trace_id: str,
+    ) -> tuple[dict[str, Any]] | None:
+        """Generate plans, score them, run governance, handle escalation.
 
-        # 4. Generate intent
-        intent = self._generate_intent(text, context, trace_id)
-
-        # 5. Generate candidate plans
+        Returns a 1-tuple of response dict if no allowed plan exists,
+        or None if a plan was approved (stored in self._last_chosen).
+        """
         candidates = self.planner.generate_candidates(
             intent, max_candidates=self.config.max_candidates,
         )
-
-        # 6. Score and rank
         ranked = self.planner.score_and_rank(candidates)
 
-        # 7. Governance filter with escalation handling
+        allowed, escalated = self._evaluate_candidates(ranked, trace_id)
+
+        if not allowed:
+            if escalated:
+                plan, decision = escalated[0]
+                return (self.output_adapter.format_escalation(
+                    plan_summary=f"Plan {plan.plan_id}: "
+                    + "; ".join(s.description for s in plan.steps),
+                    reasons=[r.value for r in decision.reason_codes],
+                    evidence_refs=[plan.plan_id],
+                ),)
+            return (self.output_adapter.format_error(
+                "All candidate plans were denied by governance.",
+                code="ALL_PLANS_DENIED",
+            ),)
+
+        self._last_chosen = allowed[0]
+        self.ledger.append_plan(self._last_chosen)
+        return None
+
+    def _evaluate_candidates(
+        self, ranked: list[Plan], trace_id: str,
+    ) -> tuple[list[Plan], list[tuple[Plan, GovernanceDecision]]]:
+        """Run governance on each candidate. Queue escalations. Return split lists."""
         allowed: list[Plan] = []
         escalated: list[tuple[Plan, GovernanceDecision]] = []
         for plan in ranked:
@@ -340,47 +386,24 @@ class Agent:
                 allowed.append(plan)
             elif decision.decision == GovernanceVerdict.ESCALATE:
                 escalated.append((plan, decision))
-                logger.info(
-                    f"Plan {plan.plan_id} escalated: {decision.reason_codes}"
-                )
+                logger.info("Plan %s escalated: %s", plan.plan_id, decision.reason_codes)
 
-        # 7b. Queue escalated plans for human review
         for plan, decision in escalated:
-            item = EscalationItem(
-                plan=plan,
-                decision=decision,
-                trace_id=trace_id,
-            )
-            self.escalation_queue.enqueue(item)
+            self.escalation_queue.enqueue(EscalationItem(
+                plan=plan, decision=decision, trace_id=trace_id,
+            ))
+        return allowed, escalated
 
-        if not allowed:
-            # If we have escalated items, return an escalation response
-            if escalated:
-                plan, decision = escalated[0]
-                return self.output_adapter.format_escalation(
-                    plan_summary=f"Plan {plan.plan_id}: "
-                    + "; ".join(s.description for s in plan.steps),
-                    reasons=[r.value for r in decision.reason_codes],
-                    evidence_refs=[plan.plan_id],
-                )
-            return self.output_adapter.format_error(
-                "All candidate plans were denied by governance.",
-                code="ALL_PLANS_DENIED",
-            )
+    def _execute_and_record(
+        self, chosen: Plan, trace_id: str,
+    ) -> dict[str, Any]:
+        """Execute the chosen plan, write to ledger, reflect, persist."""
+        result, bundles = self.executor.execute_plan(chosen)
 
-        # 8. Select best allowed plan
-        chosen = allowed[0]
-        self.ledger.append_plan(chosen)
-
-        # 9. Execute
-        result = self.executor.execute_plan(chosen)
-
-        # 10. Write outcomes to ledger
         self.ledger.append_result(result)
-        for bundle in self.executor.evidence_log[-len(chosen.steps):]:
+        for bundle in bundles:
             self.ledger.append_evidence(bundle)
 
-        # 11. Integrity check
         if not self._check_integrity():
             self._enter_safe_mode("Integrity check failed after execution")
             return self.output_adapter.format_error(
@@ -388,16 +411,12 @@ class Agent:
                 code="INTEGRITY_FAILURE",
             )
 
-        # 12. Periodic reflection
         self._tick_count += 1
         self.reflection_engine.tick()
         if self.reflection_engine.should_reflect():
             self.reflection_engine.reflect()
 
-        # 13. Persist state
         self._persist_state()
-
-        # 14. Build response
         return self._build_response(chosen, result, trace_id)
 
     # ------------------------------------------------------------------
@@ -473,10 +492,16 @@ class Agent:
         self._running = False
 
     def inject_observation(self, data: dict[str, Any],
-                           source: str = "environment") -> None:
-        """Inject an external observation into the event bus."""
+                           source: str = "environment") -> bool:
+        """Inject an external observation into the event bus.
+
+        Returns False if the bus applied backpressure and dropped the event.
+        """
         event = self.input_adapter.observation(data, source=source)
-        self.event_bus.publish(event, priority=0.3)
+        published = self.event_bus.publish(event, priority=0.3)
+        if not published:
+            logger.warning("EventBus backpressure: observation dropped from %s", source)
+        return published
 
     # ------------------------------------------------------------------
     # Escalation resolution
@@ -522,9 +547,9 @@ class Agent:
             )
 
         self.ledger.append_plan(item.plan)
-        result = self.executor.execute_plan(item.plan)
+        result, bundles = self.executor.execute_plan(item.plan)
         self.ledger.append_result(result)
-        for bundle in self.executor.evidence_log[-len(item.plan.steps):]:
+        for bundle in bundles:
             self.ledger.append_evidence(bundle)
 
         self._persist_state()
@@ -550,146 +575,31 @@ class Agent:
         self.memory.cache.clear()
         self._tick_count = 0
         self._safe_mode = False
-        self.reflection_engine._ticks_since_reflection = 0
+        self.reflection_engine.reset_tick_counter()
 
     # ------------------------------------------------------------------
-    # Persistence
+    # Persistence (delegated to mad.persistence module)
     # ------------------------------------------------------------------
 
     def _persist_state(self) -> None:
-        """Persist identity, stakes, world model, and semantic store to disk."""
+        """Persist all agent state to disk."""
         if not self.config.data_dir:
             return
-        data_dir = self.config.data_dir
-        data_dir.mkdir(parents=True, exist_ok=True)
-
-        # Identity
-        with open(data_dir / "identity.json", "w") as f:
-            json.dump(self.identity.to_dict(), f, indent=2, default=str)
-
-        # Stakes
-        with open(data_dir / "stakes.json", "w") as f:
-            json.dump(self.stakes.to_dict(), f, indent=2, default=str)
-
-        # World model
-        with open(data_dir / "world.json", "w") as f:
-            json.dump(self.world.to_dict(), f, indent=2, default=str)
-
-        # Self model
-        with open(data_dir / "self_model.json", "w") as f:
-            json.dump(self.self_model.to_dict(), f, indent=2, default=str)
-
-        # Semantic store
-        facts = self.memory.semantic.all_facts()
-        facts_data = [
-            {
-                "fact_id": f.fact_id,
-                "content": f.content,
-                "source_refs": f.source_refs,
-                "tags": f.tags,
-                "confidence": f.confidence,
-                "created_at": f.created_at,
-            }
-            for f in facts
-        ]
-        with open(data_dir / "semantic_store.json", "w") as f:
-            json.dump(facts_data, f, indent=2, default=str)
+        save_state(
+            self.config.data_dir,
+            self.identity, self.stakes, self.world,
+            self.self_model, self.memory,
+        )
 
     def _load_persisted_state(self) -> None:
-        """Load persisted state from disk if files exist.
-
-        Called during boot. The ledger is already loaded by its own
-        constructor; this handles identity, stakes, world, semantic store,
-        and rebuilds memory from ledger.
-        """
+        """Load all agent state from disk if files exist."""
         if not self.config.data_dir:
             return
-        data_dir = self.config.data_dir
-
-        # Identity (preserve id, commitments, boundaries from persisted)
-        identity_path = data_dir / "identity.json"
-        if identity_path.exists():
-            with open(identity_path) as f:
-                d = json.load(f)
-            self.identity.id = d.get("id", self.identity.id)
-            self.identity.commitments = d.get(
-                "commitments", self.identity.commitments,
-            )
-            self.identity.preferences = d.get(
-                "preferences", self.identity.preferences,
-            )
-            self.identity.boundaries = d.get(
-                "boundaries", self.identity.boundaries,
-            )
-            self.identity.narrative_thread = d.get(
-                "narrative_thread", self.identity.narrative_thread,
-            )
-
-        # Stakes
-        stakes_path = data_dir / "stakes.json"
-        if stakes_path.exists():
-            with open(stakes_path) as f:
-                d = json.load(f)
-            loaded = Stakes.from_dict(d)
-            self.stakes.continuity_cost = loaded.continuity_cost
-            self.stakes.reputation_value = loaded.reputation_value
-            self.stakes.resource_budget = loaded.resource_budget
-            self.stakes.autonomy_level = loaded.autonomy_level
-            self.stakes.daily_tool_calls = loaded.daily_tool_calls
-            self.stakes.daily_tool_limit = loaded.daily_tool_limit
-
-        # World model
-        world_path = data_dir / "world.json"
-        if world_path.exists():
-            with open(world_path) as f:
-                d = json.load(f)
-            self.world.belief_state = d.get(
-                "belief_state", self.world.belief_state,
-            )
-            self.world.uncertainty = d.get(
-                "uncertainty", self.world.uncertainty,
-            )
-            self.world.causal_graph = d.get(
-                "causal_graph", self.world.causal_graph,
-            )
-            # Keep affordances from constructor (they're structural)
-
-        # Self model
-        self_model_path = data_dir / "self_model.json"
-        if self_model_path.exists():
-            with open(self_model_path) as f:
-                d = json.load(f)
-            self.self_model.capabilities = d.get(
-                "capabilities", self.self_model.capabilities,
-            )
-            self.self_model.vulnerabilities = d.get(
-                "vulnerabilities", self.self_model.vulnerabilities,
-            )
-            self.self_model.drives = d.get(
-                "drives", self.self_model.drives,
-            )
-            self.self_model.self_eval = d.get(
-                "self_eval", self.self_model.self_eval,
-            )
-
-        # Rebuild memory derived stores (cache, vector index) from ledger
-        if self.ledger.length > 0:
-            self.memory.rebuild_from_ledger()
-
-        # Semantic store — loaded AFTER rebuild so persisted facts survive
-        semantic_path = data_dir / "semantic_store.json"
-        if semantic_path.exists():
-            with open(semantic_path) as f:
-                facts_data = json.load(f)
-            for fd in facts_data:
-                self.memory.semantic.add(SemanticFact(
-                    fact_id=fd["fact_id"],
-                    content=fd["content"],
-                    source_refs=fd.get("source_refs", []),
-                    tags=fd.get("tags", []),
-                    confidence=fd.get("confidence", 1.0),
-                    created_at=fd.get("created_at", ""),
-                ))
+        load_state(
+            self.config.data_dir,
+            self.identity, self.stakes, self.world,
+            self.self_model, self.memory, self.ledger.length,
+        )
 
     # ------------------------------------------------------------------
     # Internal methods

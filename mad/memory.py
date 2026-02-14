@@ -30,15 +30,27 @@ class SemanticFact:
 class SemanticStore:
     """Distilled knowledge store. Can be rebuilt from ledger."""
 
-    def __init__(self) -> None:
+    def __init__(self, max_facts: int = 10000) -> None:
         self._facts: dict[str, SemanticFact] = {}
         self._tag_index: dict[str, list[str]] = defaultdict(list)
+        self._max_facts = max_facts
 
     def add(self, fact: SemanticFact) -> None:
         self._facts[fact.fact_id] = fact
         for tag in fact.tags:
             if fact.fact_id not in self._tag_index[tag]:
                 self._tag_index[tag].append(fact.fact_id)
+        # Evict lowest-confidence facts when over capacity
+        if len(self._facts) > self._max_facts:
+            self._evict_lowest_confidence()
+
+    def _evict_lowest_confidence(self) -> None:
+        """Remove the lowest-confidence fact to stay within max_facts."""
+        worst_id = min(self._facts, key=lambda fid: self._facts[fid].confidence)
+        del self._facts[worst_id]
+        for tag_ids in self._tag_index.values():
+            if worst_id in tag_ids:
+                tag_ids.remove(worst_id)
 
     def get(self, fact_id: str) -> SemanticFact | None:
         return self._facts.get(fact_id)
@@ -89,11 +101,19 @@ class VectorIndex:
     simple term frequency matching.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, max_documents: int = 10000) -> None:
         self._documents: dict[str, str] = {}  # id -> text
+        self._insertion_order: list[str] = []
+        self._max_documents = max_documents
 
     def index(self, doc_id: str, text: str) -> None:
+        if doc_id not in self._documents:
+            self._insertion_order.append(doc_id)
         self._documents[doc_id] = text.lower()
+        # Evict oldest documents when over capacity
+        while len(self._documents) > self._max_documents and self._insertion_order:
+            oldest = self._insertion_order.pop(0)
+            self._documents.pop(oldest, None)
 
     def search(self, query: str, top_k: int = 5) -> list[str]:
         """Return doc_ids ranked by keyword overlap."""

@@ -71,6 +71,16 @@ class AutonomyLevel(int, Enum):
     FULL = 3
 
 
+# Canonical tool permission table — single source of truth.
+# Imported by both governance and planner.
+TOOL_PERMISSIONS: dict["AutonomyLevel", frozenset[str]] = {
+    AutonomyLevel.OBSERVE_ONLY: frozenset({"noop"}),
+    AutonomyLevel.READ_ONLY: frozenset({"noop", "read_file", "list_dir"}),
+    AutonomyLevel.CONTROLLED_WRITE: frozenset({"noop", "read_file", "list_dir", "write_file"}),
+    AutonomyLevel.FULL: frozenset({"noop", "read_file", "list_dir", "write_file", "shell"}),
+}
+
+
 class ReasonCode(str, Enum):
     BOUNDARY_VIOLATION = "boundary_violation"
     TOOL_NOT_PERMITTED = "tool_not_permitted"
@@ -293,6 +303,8 @@ class LedgerEntry:
         return self.content_hash
 
     def compute_chain_hash(self, prev_hash: str) -> str:
+        assert self.content_hash, "compute_content_hash must be called before compute_chain_hash"
+        assert prev_hash, "prev_hash must be non-empty"
         self.prev_hash = prev_hash
         raw = (self.content_hash + self.prev_hash).encode()
         self.chain_hash = hashlib.sha256(raw).hexdigest()
@@ -465,19 +477,24 @@ class Stakes:
         )
 
     def can_afford(self, cost: float) -> bool:
+        assert cost >= 0, f"cost must be non-negative, got {cost}"
         return self.resource_budget >= cost
 
     def deduct(self, cost: float) -> None:
+        assert cost >= 0, f"cost must be non-negative, got {cost}"
         self.resource_budget -= cost
         self.daily_tool_calls += 1
 
     def increment_continuity_cost(self, amount: float = 1.0) -> None:
+        assert amount >= 0, f"amount must be non-negative, got {amount}"
         self.continuity_cost += amount
 
     def penalize_reputation(self, amount: float = 0.1) -> None:
+        assert amount >= 0, f"amount must be non-negative, got {amount}"
         self.reputation_value = max(0.0, self.reputation_value - amount)
 
     def reward_reputation(self, amount: float = 0.05) -> None:
+        assert amount >= 0, f"amount must be non-negative, got {amount}"
         self.reputation_value = min(2.0, self.reputation_value + amount)
 
     def budget_exceeded(self) -> bool:

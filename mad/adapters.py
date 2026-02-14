@@ -21,6 +21,8 @@ class InputAdapter:
 
     def user_text(self, text: str, trace_id: str | None = None) -> Event:
         """Convert user text input to a typed Event."""
+        assert isinstance(text, str), f"text must be a string, got {type(text).__name__}"
+        assert text.strip(), "text must be non-empty"
         return Event(
             type=EventType.USER_INPUT,
             payload={"text": self._sanitize(text)},
@@ -66,16 +68,26 @@ class InputAdapter:
         text = re.sub(r"\s+", " ", text).strip()
         return text
 
+    _SENSITIVE_KEYS = frozenset({"password", "secret", "token", "api_key", "private_key"})
+    _MAX_REDACT_DEPTH = 10
+
     @staticmethod
-    def _redact_sensitive(data: dict[str, Any]) -> dict[str, Any]:
-        """Redact known sensitive field patterns."""
-        sensitive_keys = {"password", "secret", "token", "api_key", "private_key"}
+    def _redact_sensitive(
+        data: dict[str, Any], _depth: int = 0,
+    ) -> dict[str, Any]:
+        """Redact known sensitive field patterns.
+
+        Bounded to _MAX_REDACT_DEPTH levels of nesting to prevent
+        stack overflow on adversarial input.
+        """
+        if _depth >= InputAdapter._MAX_REDACT_DEPTH:
+            return {"_redacted": "[TOO_DEEP]"}
         redacted = {}
         for k, v in data.items():
-            if any(sk in k.lower() for sk in sensitive_keys):
+            if any(sk in k.lower() for sk in InputAdapter._SENSITIVE_KEYS):
                 redacted[k] = "[REDACTED]"
             elif isinstance(v, dict):
-                redacted[k] = InputAdapter._redact_sensitive(v)
+                redacted[k] = InputAdapter._redact_sensitive(v, _depth + 1)
             else:
                 redacted[k] = v
         return redacted

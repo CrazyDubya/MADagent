@@ -74,6 +74,10 @@ class ReflectionEngine:
     def tick(self) -> None:
         self._ticks_since_reflection += 1
 
+    def reset_tick_counter(self) -> None:
+        """Reset the reflection tick counter. Used by Agent.reset()."""
+        self._ticks_since_reflection = 0
+
     def reflect(self) -> ReflectionResult:
         """Perform a reflection cycle.
 

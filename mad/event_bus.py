@@ -54,6 +54,7 @@ class EventBus:
 
     def publish(self, event: Event, priority: float = 0.5) -> bool:
         """Publish an event to the bus. Returns False if backpressure is applied."""
+        assert isinstance(event, Event), f"event must be an Event, got {type(event).__name__}"
         with self._lock:
             if len(self._queue) >= self._max_queue_size:
                 logger.warning("Event bus backpressure: queue full")
@@ -80,13 +81,25 @@ class EventBus:
         return event
 
     def process_all(self) -> int:
-        """Process all queued events. Returns count processed."""
+        """Process all queued events. Returns count processed.
+
+        Bounded to max_queue_size * 2 iterations to prevent infinite loops
+        if handlers publish new events during dispatch.
+        """
+        max_iterations = self._max_queue_size * 2
         count = 0
-        while True:
+        for _ in range(max_iterations):
             event = self.process_one()
             if event is None:
                 break
             count += 1
+        else:
+            logger.warning(
+                "EventBus.process_all hit iteration limit (%d); "
+                "%d events may remain queued",
+                max_iterations,
+                self.pending_count,
+            )
         return count
 
     def _dispatch(self, event: Event) -> None:

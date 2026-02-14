@@ -21,7 +21,7 @@ class TestEvidenceBundles:
             steps=[PlanStep(action="test", tool="noop", params={}, description="test noop")],
             required_tools=["noop"],
         )
-        result = executor.execute_plan(plan)
+        result, _ = executor.execute_plan(plan)
         assert len(executor.evidence_log) == 1
         bundle = executor.evidence_log[0]
         assert bundle.tool_id == "noop"
@@ -35,7 +35,7 @@ class TestEvidenceBundles:
             steps=[PlanStep(action="test", tool="nonexistent_tool", params={}, description="bad tool")],
             required_tools=["nonexistent_tool"],
         )
-        result = executor.execute_plan(plan)
+        result, _ = executor.execute_plan(plan)
         assert len(executor.evidence_log) == 1
         bundle = executor.evidence_log[0]
         assert len(bundle.errors) > 0
@@ -52,7 +52,7 @@ class TestEvidenceBundles:
             ],
             required_tools=["noop"],
         )
-        result = executor.execute_plan(plan)
+        result, _ = executor.execute_plan(plan)
         assert len(executor.evidence_log) == 3
         for bundle in executor.evidence_log:
             assert bundle.bundle_id != ""
@@ -87,7 +87,7 @@ class TestExecution:
             steps=[PlanStep(action="test", tool="noop", params={}, description="")],
             required_tools=["noop"],
         )
-        result = executor.execute_plan(plan)
+        result, _ = executor.execute_plan(plan)
         assert result.status == ResultStatus.SUCCESS
         assert len(result.artifacts) == 1
         assert len(result.errors) == 0
@@ -101,7 +101,7 @@ class TestExecution:
             ],
             required_tools=["nonexistent", "noop"],
         )
-        result = executor.execute_plan(plan, abort_on_error=True)
+        result, _ = executor.execute_plan(plan, abort_on_error=True)
         assert result.status == ResultStatus.ABORTED
         assert len(result.errors) > 0
         # Second step should not have been executed
@@ -116,7 +116,7 @@ class TestExecution:
             ],
             required_tools=["nonexistent", "noop"],
         )
-        result = executor.execute_plan(plan, abort_on_error=False)
+        result, _ = executor.execute_plan(plan, abort_on_error=False)
         assert result.status == ResultStatus.PARTIAL
         assert len(executor.evidence_log) == 2
 
@@ -133,7 +133,7 @@ class TestToolRegistration:
             steps=[PlanStep(action="test", tool="custom", params={}, description="")],
             required_tools=["custom"],
         )
-        result = executor.execute_plan(plan)
+        result, _ = executor.execute_plan(plan)
         assert result.status == ResultStatus.SUCCESS
         assert result.artifacts[0]["custom"] is True
 
@@ -149,6 +149,6 @@ class TestCostTracking:
             ],
             required_tools=["noop"],
         )
-        result = executor.execute_plan(plan)
+        result, _ = executor.execute_plan(plan)
         assert result.costs >= 0
         assert result.evidence_refs != []
