@@ -54,6 +54,7 @@ class EventBus:
 
     def publish(self, event: Event, priority: float = 0.5) -> bool:
         """Publish an event to the bus. Returns False if backpressure is applied."""
+        assert isinstance(event, Event), f"event must be an Event, got {type(event).__name__}"
         with self._lock:
             if len(self._queue) >= self._max_queue_size:
                 logger.warning("Event bus backpressure: queue full")

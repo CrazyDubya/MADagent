@@ -80,6 +80,7 @@ class GovernanceLayer:
 
     def evaluate(self, plan: Plan) -> GovernanceDecision:
         """Run all governance checks on a plan. Returns structured decision."""
+        assert plan is not None, "plan must not be None"
         reasons: list[ReasonCode] = []
         required_mods: list[str] = []
 

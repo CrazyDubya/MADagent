@@ -21,6 +21,8 @@ class InputAdapter:
 
     def user_text(self, text: str, trace_id: str | None = None) -> Event:
         """Convert user text input to a typed Event."""
+        assert isinstance(text, str), f"text must be a string, got {type(text).__name__}"
+        assert text.strip(), "text must be non-empty"
         return Event(
             type=EventType.USER_INPUT,
             payload={"text": self._sanitize(text)},

@@ -530,7 +530,11 @@ class TestEscalation:
 
     def test_resolve_already_resolved_escalation(self):
         agent = Agent()
-        item = EscalationItem(plan=Plan(), decision=GovernanceDecision())
+        valid_plan = Plan(
+            steps=[PlanStep(action="test", tool="noop", description="test step")],
+            required_tools=["noop"],
+        )
+        item = EscalationItem(plan=valid_plan, decision=GovernanceDecision())
         agent.escalation_queue.enqueue(item)
         agent.resolve_escalation(item.item_id, approved=True)
         # Try to resolve again

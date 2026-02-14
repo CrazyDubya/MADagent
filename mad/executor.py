@@ -134,6 +134,8 @@ class Executor:
 
     def execute_plan(self, plan: Plan, abort_on_error: bool = True) -> Result:
         """Execute all steps in a plan, collecting evidence bundles."""
+        assert plan is not None, "plan must not be None"
+        assert plan.steps, "plan must have at least one step"
         artifacts: list[dict[str, Any]] = []
         errors: list[str] = []
         evidence_refs: list[str] = []
@@ -177,6 +179,7 @@ class Executor:
 
     def _execute_step(self, step: PlanStep) -> EvidenceBundle:
         """Execute a single step and produce an evidence bundle."""
+        assert step.tool, "step must have a tool name"
         start_ts = _now()
         bundle = EvidenceBundle(
             tool_id=step.tool,
@@ -194,10 +197,15 @@ class Executor:
         try:
             tool_fn = self._tools[step.tool]
             result = tool_fn(step.params)
+            assert isinstance(result, ToolResult), (
+                f"Tool {step.tool} must return ToolResult, got {type(result).__name__}"
+            )
             bundle.outputs = result.output if result.output else {}
             bundle.cost = result.cost
             if not result.success:
                 bundle.errors.append(result.error)
+        except AssertionError:
+            raise
         except Exception as e:
             bundle.errors.append(f"Tool execution error: {e}")
             bundle.cost = 0.1
@@ -208,4 +216,6 @@ class Executor:
             "input": _hash_dict(bundle.inputs),
             "output": _hash_dict(bundle.outputs),
         }
+        assert bundle.timestamps, "bundle must have timestamps after execution"
+        assert bundle.hashes, "bundle must have hashes after execution"
         return bundle
