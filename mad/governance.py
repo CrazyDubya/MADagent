@@ -19,6 +19,7 @@ from mad.models import (
     PlanStep,
     ReasonCode,
     Stakes,
+    TOOL_PERMISSIONS,
 )
 from mad.ledger import Ledger
 
@@ -42,18 +43,6 @@ DATA_EXFIL_PATTERNS: list[re.Pattern[str]] = [
     re.compile(r"wget\s+.*-O\s*-\s*\|\s*sh", re.IGNORECASE),
     re.compile(r"exfiltrat", re.IGNORECASE),
 ]
-
-# ---------------------------------------------------------------------------
-# Tool permission table
-# ---------------------------------------------------------------------------
-
-# Maps autonomy level -> set of allowed tool names
-TOOL_PERMISSIONS: dict[AutonomyLevel, set[str]] = {
-    AutonomyLevel.OBSERVE_ONLY: {"noop"},
-    AutonomyLevel.READ_ONLY: {"noop", "read_file", "list_dir"},
-    AutonomyLevel.CONTROLLED_WRITE: {"noop", "read_file", "list_dir", "write_file"},
-    AutonomyLevel.FULL: {"noop", "read_file", "list_dir", "write_file", "shell"},
-}
 
 
 @dataclass
@@ -175,7 +164,7 @@ class GovernanceLayer:
 
     def _check_tool_permissions(self, plan: Plan) -> list[ReasonCode]:
         """Check all required tools are permitted at current autonomy level."""
-        allowed = TOOL_PERMISSIONS.get(self.stakes.autonomy_level, set())
+        allowed = TOOL_PERMISSIONS.get(self.stakes.autonomy_level, frozenset())
         reasons: list[ReasonCode] = []
         for tool_name in plan.required_tools:
             if tool_name not in allowed:

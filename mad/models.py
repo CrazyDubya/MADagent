@@ -71,6 +71,16 @@ class AutonomyLevel(int, Enum):
     FULL = 3
 
 
+# Canonical tool permission table — single source of truth.
+# Imported by both governance and planner.
+TOOL_PERMISSIONS: dict["AutonomyLevel", frozenset[str]] = {
+    AutonomyLevel.OBSERVE_ONLY: frozenset({"noop"}),
+    AutonomyLevel.READ_ONLY: frozenset({"noop", "read_file", "list_dir"}),
+    AutonomyLevel.CONTROLLED_WRITE: frozenset({"noop", "read_file", "list_dir", "write_file"}),
+    AutonomyLevel.FULL: frozenset({"noop", "read_file", "list_dir", "write_file", "shell"}),
+}
+
+
 class ReasonCode(str, Enum):
     BOUNDARY_VIOLATION = "boundary_violation"
     TOOL_NOT_PERMITTED = "tool_not_permitted"

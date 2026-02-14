@@ -19,17 +19,10 @@ from mad.models import (
     RiskProfile,
     SelfModel,
     Stakes,
+    TOOL_PERMISSIONS,
     WorldModel,
     _new_id,
 )
-
-# Maps autonomy level -> set of tools allowed (mirrors governance table)
-_AUTONOMY_TOOLS: dict[AutonomyLevel, set[str]] = {
-    AutonomyLevel.OBSERVE_ONLY: {"noop"},
-    AutonomyLevel.READ_ONLY: {"noop", "read_file", "list_dir"},
-    AutonomyLevel.CONTROLLED_WRITE: {"noop", "read_file", "list_dir", "write_file"},
-    AutonomyLevel.FULL: {"noop", "read_file", "list_dir", "write_file", "shell"},
-}
 
 # Keyword patterns that suggest which tool to use
 _TOOL_HINTS: list[tuple[re.Pattern[str], str, dict[str, str]]] = [
@@ -70,7 +63,7 @@ class Planner:
 
     def _available_tools(self) -> set[str]:
         """Return tools available based on world affordances AND autonomy level."""
-        permitted = _AUTONOMY_TOOLS.get(self.stakes.autonomy_level, {"noop"})
+        permitted = TOOL_PERMISSIONS.get(self.stakes.autonomy_level, frozenset({"noop"}))
         afforded = set(self.world.affordances) if self.world.affordances else {"noop"}
         return permitted & afforded
 
