@@ -85,10 +85,20 @@ class Ledger:
     def append_evidence(self, bundle: EvidenceBundle) -> LedgerEntry:
         return self.append("evidence_bundle", bundle.to_dict())
 
-    def append_reflection(self, summary_hash: str, narrative: str) -> LedgerEntry:
+    def append_reflection(
+        self,
+        summary_hash: str,
+        narrative: str,
+        source_sequences: list[int] | None = None,
+        source_event_ids: list[str] | None = None,
+        fact_ids: list[str] | None = None,
+    ) -> LedgerEntry:
         return self.append("reflection_checkpoint", {
             "summary_hash": summary_hash,
             "narrative_snapshot": narrative,
+            "source_sequences": source_sequences or [],
+            "source_event_ids": source_event_ids or [],
+            "fact_ids": fact_ids or [],
         })
 
     def append_continuity_event(self, reason: str, cost_increment: float) -> LedgerEntry:

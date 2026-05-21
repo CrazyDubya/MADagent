@@ -105,6 +105,15 @@ class TestReflectionCheckpoints:
         assert "summary_hash" in checkpoints[0].data
         assert len(checkpoints[0].data["summary_hash"]) == 64  # SHA256
 
+    def test_checkpoint_has_source_pointers(self):
+        engine = make_reflection_engine()
+        engine.reflect()
+        checkpoint = engine.ledger.entries_of_type("reflection_checkpoint")[0]
+        assert "source_sequences" in checkpoint.data
+        assert "source_event_ids" in checkpoint.data
+        assert "fact_ids" in checkpoint.data
+        assert checkpoint.data["source_sequences"] != []
+
 
 class TestReflectionOutput:
     def test_chapter_summary_produced(self):

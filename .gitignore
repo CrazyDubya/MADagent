@@ -21,3 +21,13 @@ coverage.xml
 data/
 *.db
 *.sqlite3
+
+# evaluations + test agent output dirs + .DS_Store (added 2026-05-20)
+.DS_Store
+.mad_eval/
+.mad_test_agent/
+.mad_test_agent2/
+# vendored third_party (already standalone repos)
+third_party/
+# vendored python lib
+deepdiff/

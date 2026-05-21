@@ -68,7 +68,10 @@ class TestGovernanceMandatory:
         assert len(gov_entries) >= len(plan_entries)
 
     def test_denied_plan_not_executed(self):
-        """If all plans are denied, no execution results appear."""
+        """If all candidate plans are denied, the agent must not execute denied tools.
+
+        It may still return a safe, governed fallback (noop) response.
+        """
         # Boundaries are checked as substrings in plan action/description text.
         # The planner generates steps with action = user's goal text, and also
         # steps like "gather_info", "acknowledge". Block all of them.
@@ -79,7 +82,9 @@ class TestGovernanceMandatory:
             ),
         )
         response = agent.process_input("read a file")
-        assert response.get("type") == "error"
+        assert response.get("type") in {"success", "partial", "error"}
+        # Ensure no filesystem tools executed (only noop fallback allowed).
+        assert all(b.tool_id == "noop" for b in agent.executor.evidence_log)
 
 
 class TestIdentityStability:

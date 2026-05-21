@@ -60,15 +60,28 @@ class TestResourceBudget:
         stakes = Stakes(resource_budget=100.0)
         stakes.deduct(30.0)
         assert stakes.resource_budget == pytest.approx(70.0)
-        assert stakes.daily_tool_calls == 1
+        assert stakes.tick_budget_spend == pytest.approx(30.0)
 
     def test_budget_exceeded(self):
         stakes = Stakes(daily_tool_limit=3)
         assert stakes.budget_exceeded() is False
-        stakes.deduct(0)
-        stakes.deduct(0)
-        stakes.deduct(0)
+        stakes.record_tool_call(0)
+        stakes.record_tool_call(0)
+        stakes.record_tool_call(0)
         assert stakes.budget_exceeded() is True
+
+    def test_tick_limits_reset_per_tick(self):
+        stakes = Stakes(tick_tool_limit=1)
+        stakes.record_tool_call(0.0)
+        assert stakes.can_use_tools(1) is False
+        stakes.start_tick()
+        assert stakes.can_use_tools(1) is True
+
+    def test_tick_budget_enforced(self):
+        stakes = Stakes(tick_budget_limit=1.0)
+        assert stakes.can_spend_tick_budget(0.6) is True
+        stakes.record_tool_call(0.6)
+        assert stakes.can_spend_tick_budget(0.5) is False
 
 
 class TestAutonomyLevel:
@@ -91,6 +104,8 @@ class TestStakesSerialization:
         assert d["reputation_value"] == 0.8
         assert d["resource_budget"] == 500.0
         assert d["autonomy_level"] == 1
+        assert "tick_tool_limit" in d
+        assert "tick_budget_limit" in d
 
     def test_from_dict(self):
         d = {

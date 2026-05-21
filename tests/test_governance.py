@@ -201,6 +201,31 @@ class TestRiskThresholds:
         decision = gov.evaluate(plan)
         assert ReasonCode.POLICY_CONFLICT in decision.reason_codes
 
+    def test_tick_tool_limit_denies_plan(self):
+        gov = make_governance()
+        gov.stakes.tick_tool_limit = 1
+        plan = Plan(
+            steps=[
+                PlanStep(action="first", tool="noop", description=""),
+                PlanStep(action="second", tool="noop", description=""),
+            ],
+            required_tools=["noop"],
+        )
+        decision = gov.evaluate(plan)
+        assert decision.decision == GovernanceVerdict.DENY
+        assert ReasonCode.BUDGET_EXCEEDED in decision.reason_codes
+
+    def test_tick_budget_limit_denies_plan(self):
+        gov = make_governance()
+        gov.stakes.tick_budget_limit = 0.05
+        plan = Plan(
+            steps=[PlanStep(action="read", tool="read_file", description="")],
+            required_tools=["read_file"],
+        )
+        decision = gov.evaluate(plan)
+        assert decision.decision == GovernanceVerdict.DENY
+        assert ReasonCode.BUDGET_EXCEEDED in decision.reason_codes
+
 
 class TestGovernanceDecisionStructure:
     def test_decision_has_reason_codes(self):

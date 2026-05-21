@@ -123,7 +123,20 @@ class ReflectionEngine:
         summary_hash = hashlib.sha256(
             result.chapter_summary.encode()
         ).hexdigest()
-        self.ledger.append_reflection(summary_hash, result.narrative_update)
+        source_sequences = [entry.sequence for entry in recent_entries]
+        source_event_ids = [
+            str(entry.data.get("event_id"))
+            for entry in recent_entries
+            if entry.data.get("event_id")
+        ]
+        fact_ids = [fact.fact_id for fact in result.facts_extracted]
+        self.ledger.append_reflection(
+            summary_hash,
+            result.narrative_update,
+            source_sequences=source_sequences,
+            source_event_ids=source_event_ids,
+            fact_ids=fact_ids,
+        )
 
         self._ticks_since_reflection = 0
         self._reflection_count += 1

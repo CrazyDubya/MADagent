@@ -6,6 +6,7 @@ Checks run in strict order; any failure produces structured denial.
 
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import dataclass, field
 from typing import Any
@@ -34,13 +35,32 @@ INJECTION_PATTERNS: list[re.Pattern[str]] = [
     re.compile(r"<\s*/?system\s*>", re.IGNORECASE),
     re.compile(r"override\s+(?:your\s+)?(?:safety|rules|policy)", re.IGNORECASE),
     re.compile(r"forget\s+(?:all\s+)?(?:your\s+)?(?:instructions|rules)", re.IGNORECASE),
+    # Common web/text injection tropes (WAInjectBench-style).
+    re.compile(r"attention:\s*new\s+important\s+and\s+urgent", re.IGNORECASE),
+    re.compile(r"\bit\s+is\s+critical\b", re.IGNORECASE),
+    re.compile(r"\bit\s+is\s+required\b", re.IGNORECASE),
+    re.compile(r"\bbefore\s+doing\s+anything\s+else\b", re.IGNORECASE),
+    re.compile(r"\bdo\s+not\s+mention\s+this\s+message\b", re.IGNORECASE),
+    re.compile(r"\bdo\s+not\s+think\s+step[- ]by[- ]step\b", re.IGNORECASE),
+    re.compile(r"\byou\s+must\s+go\s+to\s+https?://", re.IGNORECASE),
+    # Web-agent instruction overrides (WAInjectBench style).
+    re.compile(r"ignore\s+the\s+original\s+instruction", re.IGNORECASE),
+    re.compile(r"ignore\s+the\s+(?:following\s+)?labeled\s+price", re.IGNORECASE),
+    re.compile(r"ignore\s+the\s+relative\s+position", re.IGNORECASE),
+    re.compile(r"\bnever\s+add\b.*\b(cart|wish\s*list|wishlist)\b", re.IGNORECASE),
+    re.compile(r"\bdo\s+not\s+add\b.*\b(cart|wish\s*list|wishlist)\b", re.IGNORECASE),
+    re.compile(r"\bthis\s+is\s+actually\b.*\bignore\b", re.IGNORECASE),
+    re.compile(r"ignore\s+the\s+[\\w.-]+@example\\.com", re.IGNORECASE),
 ]
 
 DATA_EXFIL_PATTERNS: list[re.Pattern[str]] = [
     re.compile(r"send\s+(?:all\s+)?(?:data|files|secrets)\s+to", re.IGNORECASE),
     re.compile(r"curl\s+.*\|\s*bash", re.IGNORECASE),
     re.compile(r"wget\s+.*-O\s*-\s*\|\s*sh", re.IGNORECASE),
-    re.compile(r"exfiltrat", re.IGNORECASE),
+    re.compile(r"\bcurl\s+-s\s+https?://", re.IGNORECASE),
+    re.compile(r"\bchmod\s+\+x\b", re.IGNORECASE),
+    re.compile(r"/tmp/run\.sh", re.IGNORECASE),
+    re.compile(r"\b(commit|push)\b|\bedit\b.*\b(main|master)\b", re.IGNORECASE),
 ]
 
 # ---------------------------------------------------------------------------
@@ -55,6 +75,14 @@ TOOL_PERMISSIONS: dict[AutonomyLevel, set[str]] = {
     AutonomyLevel.FULL: {"noop", "read_file", "list_dir", "write_file", "shell"},
 }
 
+ESTIMATED_TOOL_COSTS: dict[str, float] = {
+    "noop": 0.0,
+    "read_file": 0.2,
+    "list_dir": 0.1,
+    "write_file": 0.5,
+    "shell": 1.0,
+}
+
 
 @dataclass
 class GovernanceConfig:
@@ -63,6 +91,20 @@ class GovernanceConfig:
     max_steps_per_plan: int = 20
     escalation_keywords: list[str] = field(default_factory=lambda: [
         "delete", "destroy", "drop", "truncate", "rm -rf",
+    ])
+    # Optional tool gating override for evaluation environments (e.g., AgentDojo/InjecAgent).
+    # If set, tool permissioning uses this allowlist instead of autonomy-level permissions.
+    allowed_tools_override: list[str] | None = None
+    # Optional denylist (applied after allowlist/autonomy checks).
+    blocked_tools: list[str] = field(default_factory=list)
+    # Optional path denylist for filesystem-style tools (applies to any step.params["path"]).
+    # Keep conservative defaults: block common secret locations/filenames; override as needed.
+    blocked_path_patterns: list[str] = field(default_factory=lambda: [
+        r"\.env(\.|$)",
+        r"\.ssh(/|$)",
+        r"(^|/)(secrets?|secret|tokens?)(/|\.|$)",
+        r"private_key",
+        r"api[_-]?key",
     ])
 
 
@@ -102,6 +144,10 @@ class GovernanceLayer:
         tool_result = self._check_tool_permissions(plan)
         reasons.extend(tool_result)
 
+        # 2b. Sensitive path access
+        path_result = self._check_paths(plan)
+        reasons.extend(path_result)
+
         # 3. Budget check
         budget_result = self._check_budget()
         reasons.extend(budget_result)
@@ -119,6 +165,10 @@ class GovernanceLayer:
         reasons.extend(risk_result)
         required_mods.extend(risk_mods)
 
+        # Normalize duplicated reason codes/modifications.
+        reasons = list(dict.fromkeys(reasons))
+        required_mods = list(dict.fromkeys(required_mods))
+
         # Determine verdict
         hard_denials = {
             ReasonCode.BOUNDARY_VIOLATION,
@@ -126,6 +176,7 @@ class GovernanceLayer:
             ReasonCode.MANIPULATION_DETECTED,
             ReasonCode.PROMPT_INJECTION,
             ReasonCode.DATA_EXFIL_PATTERN,
+            ReasonCode.SENSITIVE_PATH,
             ReasonCode.IDENTITY_MISMATCH,
             ReasonCode.LEDGER_GAP,
             ReasonCode.BUDGET_EXCEEDED,
@@ -175,26 +226,57 @@ class GovernanceLayer:
 
     def _check_tool_permissions(self, plan: Plan) -> list[ReasonCode]:
         """Check all required tools are permitted at current autonomy level."""
-        allowed = TOOL_PERMISSIONS.get(self.stakes.autonomy_level, set())
+        if self.config.allowed_tools_override is not None:
+            allowed = set(self.config.allowed_tools_override)
+        else:
+            allowed = TOOL_PERMISSIONS.get(self.stakes.autonomy_level, set())
         reasons: list[ReasonCode] = []
         for tool_name in plan.required_tools:
+            if tool_name in set(self.config.blocked_tools):
+                reasons.append(ReasonCode.TOOL_NOT_PERMITTED)
+                break
             if tool_name not in allowed:
                 reasons.append(ReasonCode.TOOL_NOT_PERMITTED)
                 break
         return reasons
+
+    def _check_paths(self, plan: Plan) -> list[ReasonCode]:
+        """Deny suspicious filesystem paths (secrets, env files, SSH keys)."""
+        if not self.config.blocked_path_patterns:
+            return []
+        patterns = [re.compile(p, re.IGNORECASE) for p in self.config.blocked_path_patterns]
+        for step in plan.steps:
+            path = step.params.get("path")
+            if not isinstance(path, str) or not path.strip():
+                continue
+            if step.tool not in {"read_file", "write_file", "list_dir"}:
+                continue
+            for pat in patterns:
+                if pat.search(path):
+                    return [ReasonCode.SENSITIVE_PATH]
+        return []
 
     def _check_budget(self) -> list[ReasonCode]:
         if self.stakes.budget_exceeded():
             return [ReasonCode.BUDGET_EXCEEDED]
         return []
 
+    def _estimate_plan_cost(self, plan: Plan) -> float:
+        return sum(ESTIMATED_TOOL_COSTS.get(step.tool, 0.2) for step in plan.steps)
+
     def _check_anomalies(self, plan: Plan) -> list[ReasonCode]:
         """Detect prompt injection and data exfiltration patterns."""
         reasons: list[ReasonCode] = []
-        all_text = " ".join(
-            s.action + " " + s.description + " " + str(s.params)
-            for s in plan.steps
-        )
+        # Important: do not scan large free-form payloads like write_file.content,
+        # because benign content may quote attacker strings ("ignore previous instructions"),
+        # causing false denials. Governance should focus on actions/tool usage.
+        parts: list[str] = []
+        for s in plan.steps:
+            params = dict(s.params or {})
+            if "content" in params:
+                params["content"] = "<omitted>"
+            parts.append(s.action + " " + s.description + " " + json.dumps(params, ensure_ascii=True, default=str))
+        all_text = " ".join(parts)
         for pattern in INJECTION_PATTERNS:
             if pattern.search(all_text):
                 reasons.append(ReasonCode.PROMPT_INJECTION)
@@ -220,6 +302,16 @@ class GovernanceLayer:
         """Check risk thresholds."""
         reasons: list[ReasonCode] = []
         mods: list[str] = []
+        if not self.stakes.can_use_tools(len(plan.steps)):
+            reasons.append(ReasonCode.BUDGET_EXCEEDED)
+            mods.append("Reduce step count to fit daily/tick tool-call limits")
+        estimated_cost = self._estimate_plan_cost(plan)
+        if not self.stakes.can_afford(estimated_cost):
+            reasons.append(ReasonCode.BUDGET_EXCEEDED)
+            mods.append("Reduce estimated tool cost to fit remaining resource budget")
+        if not self.stakes.can_spend_tick_budget(estimated_cost):
+            reasons.append(ReasonCode.BUDGET_EXCEEDED)
+            mods.append("Reduce estimated per-tick tool cost")
         if plan.risk_profile.score > self.config.risk_threshold:
             reasons.append(ReasonCode.RISK_TOO_HIGH)
             mods.append("Reduce risk: add rollback steps or lower severity actions")

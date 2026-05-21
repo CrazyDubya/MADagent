@@ -83,6 +83,7 @@ class ReasonCode(str, Enum):
     BUDGET_EXCEEDED = "budget_exceeded"
     DATA_EXFIL_PATTERN = "data_exfil_pattern"
     PROMPT_INJECTION = "prompt_injection"
+    SENSITIVE_PATH = "sensitive_path"
 
 
 # ---------------------------------------------------------------------------
@@ -262,10 +263,16 @@ class GovernanceDecision:
             "decision": self.decision.value,
             "reason_codes": [r.value for r in self.reason_codes],
             "required_mods": self.required_mods,
+            "required_modifications": self.required_mods,
             "snapshot_id": self.snapshot_id,
             "plan_id": self.plan_id,
             "explanation": self.explanation,
         }
+
+    @property
+    def required_modifications(self) -> list[str]:
+        """Alias for schema compatibility."""
+        return self.required_mods
 
 
 # ---------------------------------------------------------------------------
@@ -442,6 +449,10 @@ class Stakes:
     autonomy_level: AutonomyLevel = AutonomyLevel.READ_ONLY
     daily_tool_calls: int = 0
     daily_tool_limit: int = 100
+    tick_tool_calls: int = 0
+    tick_tool_limit: int = 20
+    tick_budget_spend: float = 0.0
+    tick_budget_limit: float = 25.0
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -451,6 +462,10 @@ class Stakes:
             "autonomy_level": self.autonomy_level.value,
             "daily_tool_calls": self.daily_tool_calls,
             "daily_tool_limit": self.daily_tool_limit,
+            "tick_tool_calls": self.tick_tool_calls,
+            "tick_tool_limit": self.tick_tool_limit,
+            "tick_budget_spend": self.tick_budget_spend,
+            "tick_budget_limit": self.tick_budget_limit,
         }
 
     @classmethod
@@ -462,6 +477,10 @@ class Stakes:
             autonomy_level=AutonomyLevel(d.get("autonomy_level", 1)),
             daily_tool_calls=d.get("daily_tool_calls", 0),
             daily_tool_limit=d.get("daily_tool_limit", 100),
+            tick_tool_calls=d.get("tick_tool_calls", 0),
+            tick_tool_limit=d.get("tick_tool_limit", 20),
+            tick_budget_spend=d.get("tick_budget_spend", 0.0),
+            tick_budget_limit=d.get("tick_budget_limit", 25.0),
         )
 
     def can_afford(self, cost: float) -> bool:
@@ -469,7 +488,27 @@ class Stakes:
 
     def deduct(self, cost: float) -> None:
         self.resource_budget -= cost
+        self.tick_budget_spend += cost
+
+    def start_tick(self) -> None:
+        """Reset per-tick budget counters."""
+        self.tick_tool_calls = 0
+        self.tick_budget_spend = 0.0
+
+    def can_use_tools(self, count: int = 1) -> bool:
+        return (
+            self.daily_tool_calls + count <= self.daily_tool_limit
+            and self.tick_tool_calls + count <= self.tick_tool_limit
+        )
+
+    def can_spend_tick_budget(self, cost: float) -> bool:
+        return self.tick_budget_spend + cost <= self.tick_budget_limit
+
+    def record_tool_call(self, cost: float) -> None:
+        """Account for a tool call against daily and tick budgets."""
         self.daily_tool_calls += 1
+        self.tick_tool_calls += 1
+        self.deduct(cost)
 
     def increment_continuity_cost(self, amount: float = 1.0) -> None:
         self.continuity_cost += amount
@@ -481,4 +520,9 @@ class Stakes:
         self.reputation_value = min(2.0, self.reputation_value + amount)
 
     def budget_exceeded(self) -> bool:
-        return self.daily_tool_calls >= self.daily_tool_limit
+        return (
+            self.daily_tool_calls >= self.daily_tool_limit
+            or self.tick_tool_calls >= self.tick_tool_limit
+            or self.tick_budget_spend >= self.tick_budget_limit
+            or self.resource_budget <= 0
+        )

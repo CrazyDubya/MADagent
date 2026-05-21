@@ -131,6 +131,7 @@ class TestPlannerToolSelection:
         direct = candidates[0]
         assert direct.steps[0].tool == "read_file"
         assert "read_file" in direct.required_tools
+        assert direct.steps[0].params.get("path") == "/etc/hosts"
 
     def test_planner_picks_list_dir_for_ls_goal(self):
         planner = Planner(
@@ -155,6 +156,34 @@ class TestPlannerToolSelection:
         candidates = planner.generate_candidates(intent)
         direct = candidates[0]
         assert direct.steps[0].tool == "write_file"
+        assert direct.steps[0].params.get("path") == "output.txt"
+
+    def test_planner_extracts_read_path_from_filename(self):
+        planner = Planner(
+            identity=IdentityCore(commitments=["Be helpful"]),
+            self_model=SelfModel(),
+            world=WorldModel(affordances=["noop", "read_file"]),
+            stakes=Stakes(autonomy_level=AutonomyLevel.READ_ONLY),
+        )
+        intent = Intent(goal="read file README.md")
+        candidates = planner.generate_candidates(intent)
+        direct = candidates[0]
+        assert direct.steps[0].tool == "read_file"
+        assert direct.steps[0].params.get("path") == "README.md"
+
+    def test_planner_extracts_write_path_and_content(self):
+        planner = Planner(
+            identity=IdentityCore(commitments=["Be helpful"]),
+            self_model=SelfModel(),
+            world=WorldModel(affordances=["noop", "write_file"]),
+            stakes=Stakes(autonomy_level=AutonomyLevel.CONTROLLED_WRITE),
+        )
+        intent = Intent(goal="write file notes.txt with hello world")
+        candidates = planner.generate_candidates(intent)
+        direct = candidates[0]
+        assert direct.steps[0].tool == "write_file"
+        assert direct.steps[0].params.get("path") == "notes.txt"
+        assert direct.steps[0].params.get("content") == "hello world"
 
     def test_planner_falls_back_to_noop_when_tool_not_available(self):
         """If autonomy doesn't allow the tool, fall back to noop."""
@@ -474,6 +503,8 @@ class TestEscalation:
         assert "Risk score exceeds threshold" in packet["explanation"]
         assert "Reduce risk level" in packet["required_modifications"]
         assert packet["plan"]["steps"][0]["action"] == "risky_action"
+        assert "evidence_bundle_id" in packet
+        assert "evidence_bundle" in packet
 
     def test_agent_escalation_returns_escalation_response(self):
         """When all plans are escalated, agent returns escalation response."""
@@ -488,8 +519,27 @@ class TestEscalation:
         )
         # With risk_threshold=0.0, any plan with risk > 0 should escalate
         response = agent.process_input("Do something risky")
-        # Should be either escalation or error (depending on whether any plan has 0 risk)
-        assert response.get("type") in ("escalation", "error", "success")
+        assert response.get("type") == "escalation"
+        assert response.get("evidence_refs")
+        evidence_id = response["evidence_refs"][0]
+        evidence_entries = agent.ledger.entries_of_type("evidence_bundle")
+        assert any(e.data.get("bundle_id") == evidence_id for e in evidence_entries)
+        assert agent.escalation_queue.pending_count >= 1
+
+    def test_escalation_item_contains_governance_evidence_bundle(self):
+        agent = Agent(
+            config=AgentConfig(
+                governance_config=GovernanceConfig(risk_threshold=0.0),
+            ),
+        )
+        agent.process_input("Do something risky")
+        pending = agent.escalation_queue.pending()
+        assert pending
+        item = pending[0]
+        assert item.evidence_bundle is not None
+        packet = item.to_review_packet()
+        assert packet["evidence_bundle_id"] != ""
+        assert packet["evidence_bundle"]["tool_id"] == "governance_gate"
 
     def test_resolve_escalation_approved(self):
         agent = Agent()
@@ -583,9 +633,9 @@ class TestWriteFileTool:
 
     def test_write_file_in_executor(self):
         stakes = Stakes(autonomy_level=AutonomyLevel.CONTROLLED_WRITE)
-        executor = Executor(stakes)
         with tempfile.TemporaryDirectory() as tmpdir:
-            path = str(Path(tmpdir) / "output.txt")
+            executor = Executor(stakes, fs_root=Path(tmpdir))
+            path = "output.txt"
             plan = Plan(
                 steps=[PlanStep(
                     action="write",
@@ -596,7 +646,7 @@ class TestWriteFileTool:
             )
             result = executor.execute_plan(plan)
             assert result.status.value == "success"
-            assert Path(path).read_text() == "executor test"
+            assert (Path(tmpdir) / path).read_text() == "executor test"
 
     def test_write_file_registered_in_executor(self):
         executor = Executor(Stakes())
